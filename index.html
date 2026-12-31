@@ -408,6 +408,8 @@ function selectPanel(name, button) {
         <input id="fbSearchInput" type="search" placeholder="Search by serial number, unified number, or facility..." oninput="fbRenderRecords()">
       </label>
       <div class="fb-counter"><b id="fbShown">0</b> / <span id="fbAll">0</span></div>
+      <button type="button" class="fb-btn fb-select-all" id="fbSelectAllBtn" onclick="fbToggleSelectVisible()">☑ Select all</button>
+      <button type="button" class="fb-btn fb-bulk-delete" id="fbBulkDeleteBtn" onclick="fbDeleteSelected()" disabled>🗑 Delete selected (<span id="fbSelectedCount">0</span>)</button>
     </div>
     <div class="fb-record-scroll">
       <div id="fbRecordGrid" class="fb-record-grid">
@@ -443,6 +445,15 @@ function selectPanel(name, button) {
 .fb-btn,.fb-close{border:1px solid #ffffff16;border-radius:12px;padding:8px 11px;color:#fff;font-weight:800;background:#23345b;font-size:12px}
 .fb-refresh{background:#29264c}.fb-close{font-size:28px;line-height:1;padding:7px 16px;background:#292b50}
 .fb-searchbar{display:flex;gap:10px;padding:12px 16px;border-bottom:1px solid #e3e7ed;background:#fbfcfe}
+
+.fb-select-all,.fb-bulk-delete{white-space:nowrap;border-radius:12px;padding:9px 12px}
+.fb-select-all{background:#e8eefb;color:#244b91;border-color:#cbd8f1}
+.fb-bulk-delete{background:#b42318;color:#fff;border-color:#b42318}
+.fb-bulk-delete:disabled{opacity:.45;cursor:not-allowed}
+.fb-select-record{display:flex;align-items:center;gap:7px;margin:0 0 7px;color:#526176;font-size:11px;font-weight:800;cursor:pointer}
+.fb-select-record input{width:16px;height:16px;accent-color:#2457b8;cursor:pointer}
+.fb-card-selected{border-color:#3974d8;box-shadow:0 0 0 2px #3974d826}
+@media(max-width:700px){.fb-searchbar{flex-wrap:wrap}.fb-search{flex-basis:100%}.fb-select-all,.fb-bulk-delete{flex:1;font-size:11px;padding:9px 7px}.fb-counter{min-height:38px}}
 .fb-search{height:44px;display:flex;align-items:center;gap:14px;flex:1;border:1px solid #dce1e8;background:#fff;border-radius:17px;padding:0 18px;box-shadow:0 1px 2px #1018280a}
 .fb-search span{font-size:23px;color:#91a0b4}.fb-search input{width:100%;border:0!important;outline:0!important;background:transparent!important;font-size:16px!important;box-shadow:none!important;padding:0!important}
 .fb-counter{min-width:145px;border:1px solid #e0e5eb;border-radius:16px;background:#fff;display:flex;align-items:center;justify-content:center;gap:8px;font-weight:800;color:#596579}
@@ -505,6 +516,8 @@ window.tujarSaveCloudFileSettings = async function(files){
 };
 let fbRecords = [];
 let fbEditingId = null;
+// IDs selected for bulk deletion. Selection is kept while the search filter changes.
+const fbSelectedIds = new Set();
 
 function fbSafeId(value) {
   return String(value || "").trim().replace(/[\/\\?#.$\[\]]/g, "_").replace(/\s+/g, "_");
@@ -553,13 +566,21 @@ function fbRenderRecords() {
   document.getElementById("fbShown").textContent=list.length;
   document.getElementById("fbAll").textContent=total;
   document.getElementById("fbFooterCount").textContent=list.length+" / "+total;
+  const selectedCount=document.getElementById("fbSelectedCount");
+  if(selectedCount)selectedCount.textContent=fbSelectedIds.size;
+  const bulkButton=document.getElementById("fbBulkDeleteBtn");
+  if(bulkButton)bulkButton.disabled=fbSelectedIds.size===0;
+  const selectAllButton=document.getElementById("fbSelectAllBtn");
+  const allVisibleSelected=list.length>0 && list.every(d=>fbSelectedIds.has(d._id));
+  if(selectAllButton)selectAllButton.textContent=allVisibleSelected?"☐ Clear visible selection":"☑ Select all visible";
   if(!list.length){grid.innerHTML='<div class="fb-empty">'+(q?'No matching Firebase records found.':'No records saved in Firebase yet.')+'</div>';return;}
   grid.innerHTML=list.map((d)=>{
     let share="";
     try { share=fbShareUrl(d); } catch (_) { /* incomplete sample records have no share link yet */ }
     const date=d.creationDate||"";
     const docLabel=d.documentNumber||"No document number";
-    return `<article class="fb-card">
+    return `<article class="fb-card ${fbSelectedIds.has(d._id)?'fb-card-selected':''}">
+      <label class="fb-select-record"><input type="checkbox" ${fbSelectedIds.has(d._id)?'checked':''} onchange="fbToggleSelected('${encodeURIComponent(d._id)}',this.checked)"> <span>Select</span></label>
       <div class="fb-card-top">
         <span class="fb-tag">#${fbEscape(d.subscriptionNumber||d.serial||"—")}</span>
         <span class="fb-tag purple">700: ${fbEscape(d.unified||"—")}</span>
@@ -778,6 +799,50 @@ function fbCopy(encoded) {
   navigator.clipboard?.writeText(value).then(()=>toastNotify("Share link copied.")).catch(()=>{const t=document.createElement("textarea");t.value=value;document.body.appendChild(t);t.select();document.execCommand("copy");t.remove();toastNotify("Share link copied.");});
 }
 function fbOpenShare(encoded){window.open(decodeURIComponent(encoded),"_blank","noopener");}
+function fbToggleSelected(idEncoded, checked) {
+  const id=decodeURIComponent(idEncoded);
+  if(checked) fbSelectedIds.add(id); else fbSelectedIds.delete(id);
+  fbRenderRecords();
+}
+function fbToggleSelectVisible() {
+  const q=(document.getElementById("fbSearchInput")?.value||"").trim().toLowerCase();
+  const visible=fbRecords.filter(d=>[d.subscriptionNumber,d.serial,d.unified,d.facility,d.subname,d.documentNumber,d.applicant,d.cr,d.request].some(v=>String(v||"").toLowerCase().includes(q)));
+  const allSelected=visible.length>0 && visible.every(d=>fbSelectedIds.has(d._id));
+  visible.forEach(d=>allSelected?fbSelectedIds.delete(d._id):fbSelectedIds.add(d._id));
+  fbRenderRecords();
+}
+async function fbDeleteSelected() {
+  const ids=[...fbSelectedIds].filter(id=>fbRecords.some(item=>item._id===id));
+  if(!ids.length){toastNotify("Select at least one record first.");return;}
+  const count=ids.length;
+  if(!confirm(`Permanently delete ${count} selected record${count===1?"":"s"} from Firebase?\n\nThis cannot be undone.`)) return;
+  const button=document.getElementById("fbBulkDeleteBtn");
+  if(button){button.disabled=true;button.dataset.oldText=button.textContent;button.textContent="Deleting…";}
+  try {
+    const results=await Promise.allSettled(ids.map(id=>deleteDoc(doc(fbDb,"verificationRecords",id))));
+    const deletedIds=ids.filter((id,index)=>results[index].status==="fulfilled");
+    const failed=ids.length-deletedIds.length;
+    fbRecords=fbRecords.filter(item=>!deletedIds.includes(item._id));
+    deletedIds.forEach(id=>{fbSelectedIds.delete(id);if(fbEditingId===id)fbEditingId=null;});
+    fbRenderRecords();
+    if(failed){
+      const failedIds=ids.filter((id,index)=>results[index].status!=="fulfilled");
+      toastNotify(`${deletedIds.length} deleted. ${failed} failed. Check Firestore permissions and try again.`);
+      console.error("Some Firebase bulk deletions failed",results.filter(r=>r.status==="rejected"));
+      // Keep failed IDs selected so the user can retry.
+      failedIds.forEach(id=>fbSelectedIds.add(id));
+      fbRenderRecords();
+    } else {
+      toastNotify(`${deletedIds.length} selected record${deletedIds.length===1?"":"s"} deleted from Firebase.`);
+    }
+  } catch(err) {
+    console.error("Firebase bulk deletion failed",err);
+    toastNotify("Bulk delete failed: "+(err?.message||"Check Firestore permissions and try again."));
+  } finally {
+    if(button){button.textContent="🗑 Delete selected ("+fbSelectedIds.size+")";button.disabled=fbSelectedIds.size===0;delete button.dataset.oldText;}
+  }
+}
+
 async function fbDeleteRecord(idEncoded) {
   const id=decodeURIComponent(idEncoded);
   const record=fbRecords.find(item=>item._id===id);
@@ -787,6 +852,7 @@ async function fbDeleteRecord(idEncoded) {
   try {
     await deleteDoc(doc(fbDb,"verificationRecords",id));
     fbRecords=fbRecords.filter(item=>item._id!==id);
+    fbSelectedIds.delete(id);
     if(fbEditingId===id) fbEditingId=null;
     fbRenderRecords();
     toastNotify("Record deleted from Firebase.");
@@ -856,6 +922,9 @@ window.fbCloseRecords=fbCloseRecords;
 window.fbAddSample=fbAddSample;
 window.fbEdit=fbEdit;
 window.fbDeleteRecord=fbDeleteRecord;
+window.fbToggleSelected=fbToggleSelected;
+window.fbToggleSelectVisible=fbToggleSelectVisible;
+window.fbDeleteSelected=fbDeleteSelected;
 window.fbFindByUnified=fbFindByUnified;
 window.fbFindByIdNumber=fbFindByIdNumber;
 window.fbPersistForShare=fbPersistForShare;
